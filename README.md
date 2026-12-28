@@ -138,7 +138,7 @@ Removes the workers, the skill, the hooks, the permissions, the rules block and 
 
 Checked on 28-29.12.2026:
 
-- 79 tests of the hook, the summary and the installer: Windows with Python 3.14 and 3.13, Linux with Python 3.9 and 3.8.
+- 79 tests of the hook, the summary and the installer: Windows with Python 3.14 and 3.13, Linux with Python 3.9 and 3.8. The same tests run on GitHub for every push, on Linux, Windows and macOS.
 - The installed workers and skill pass `claude plugin validate --strict`.
 - Real headless sessions on Claude Code 2.1.358 for Windows with a Haiku master and the kit installed in a project's `.claude` folder: the master read WORKERS.md, handed work to `step`, `Explore` and `worker`, wrote the verdict line; the log held each hand-out with its report, files, tokens and price, and the price of the Sonnet worker matched Claude Code's own figure.
 - With the two permissions the installer writes, a session read WORKERS.md and changed it, and the change appeared in the log. Without them both were refused.
@@ -147,7 +147,7 @@ Not checked:
 
 - An install into a real user profile, and interactive sessions. In the trials the kit sat in a project's `.claude` folder, and the permissions were handed to the session with `--settings`.
 - A master on Opus or Fable. The trial masters were Haiku.
-- macOS, and a real Claude Code session on Linux.
+- A real Claude Code session on macOS or Linux. Only the tests ran there.
 - A run of `/worklog-review`.
 
 ## License
