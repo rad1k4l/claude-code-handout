@@ -1,0 +1,2 @@
+# Unix line ends everywhere: the installer compares files by their content
+* text=auto eol=lf
