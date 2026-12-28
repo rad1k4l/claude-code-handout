@@ -177,8 +177,8 @@ class OtherRecordsTest(TempDirCase):
     def test_change_of_the_experience_file_is_logged(self):
         s = self.s
         s.prompt('review')
-        s.edit('/home/u/.claude/worklog/WORKERS.md', old_string='- old line', new_string='- new line, 3 of 5')
-        s.edit('/home/u/.claude/worklog/WORKERS.md', tool='Write', content='# Workers\nwhole file')
+        s.edit('/home/u/.claude-handout/default/WORKERS.md', old_string='- old line', new_string='- new line, 3 of 5')
+        s.edit('/home/u/.claude-handout/default/WORKERS.md', tool='Write', content='# Workers\nwhole file')
         edit, write = s.records('experience')
         self.assertEqual((edit['by'], edit['removed'], edit['added'], edit['tool']), ('master', '- old line', '- new line, 3 of 5', 'Edit'))
         self.assertEqual((write['removed'], write['added']), ('', '# Workers\nwhole file'))
@@ -188,7 +188,7 @@ class OtherRecordsTest(TempDirCase):
         s.prompt('task')
         s.agent_stop('agent0010aaaaaa', 'step')
         s.agent('agent0010aaaaaa', 'step')
-        s.edit('/home/u/.claude/worklog/WORKERS.md', old_string='a', new_string='b')
+        s.edit('/home/u/.claude-handout/default/WORKERS.md', old_string='a', new_string='b')
         s.stop('Hand-outs: step: accepted')
         (end,) = s.records('turn_end')
         self.assertEqual(end['master_edits_after_handout'], 0)

@@ -46,7 +46,7 @@ class SummaryTest(TempDirCase):
         s.agent_failure('worker')
         s.agent('agent0003cccccc', 'worker', status='async_launched', model='claude-sonnet-5-6', description='in the background')
         s.agent_stop('agent0003cccccc', 'worker', model='claude-sonnet-5-6', report='BACKGROUND REPORT')
-        s.edit('/home/u/.claude/worklog/WORKERS.md', old_string='x', new_string='- step drops the sign-in check, 1 of 1')
+        s.edit('/home/u/.claude-handout/default/WORKERS.md', old_string='x', new_string='- step drops the sign-in check, 1 of 1')
         s.stop('Hand-outs: worker: accepted')
 
     def stats(self, *args, **env):

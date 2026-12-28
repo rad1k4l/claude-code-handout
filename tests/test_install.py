@@ -20,14 +20,35 @@ SETTINGS_BEFORE = {
 CLAUDE_MD_BEFORE = '# My rules\n\n- Be brief.\n'
 
 
+class as_home(object):
+    """Inside the block the home folder is `home`, as it is for the installer the tests start."""
+
+    def __init__(self, home):
+        self.home = home
+
+    def __enter__(self):
+        self.before = {key: os.environ.get(key) for key in ('HOME', 'USERPROFILE')}
+        os.environ.update(HOME=self.home, USERPROFILE=self.home)
+
+    def __exit__(self, *_error):
+        for key, value in self.before.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+
 class InstallCase(TempDirCase):
     def setUp(self):
         super().setUp()
         self.cfg = self.path('my config')         # a space in the path, on purpose
+        self.home = self.path('home')             # the tests never touch the real home folder
+        os.makedirs(self.home)
+        self.experience = os.path.join(self.home, '.claude-handout', 'my config', 'WORKERS.md')
 
     def run_installer(self, *args, expect=0):
         done = subprocess.run([sys.executable, INSTALL, '--config-dir', self.cfg] + list(args), stdin=subprocess.DEVNULL,
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=clean_env())
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=clean_env(HOME=self.home, USERPROFILE=self.home))
         out = (done.stdout + done.stderr).decode('utf-8', 'replace').replace('\r\n', '\n')
         self.assertEqual(done.returncode, expect, out)
         return out
@@ -38,7 +59,13 @@ class InstallCase(TempDirCase):
     def uninstall(self, *args, **kw):
         return self.run_installer('--uninstall', '--yes', *args, **kw)
 
+    def rules(self, *tools):
+        with as_home(self.home):
+            return [installer.path_rule(tool, self.experience) for tool in tools]
+
     def file(self, rel):
+        if rel == installer.EXPERIENCE:
+            return self.experience
         return os.path.join(self.cfg, *rel.split('/'))
 
     def exists(self, rel):
@@ -63,15 +90,16 @@ class InstallCase(TempDirCase):
         return installer.our_handlers(self.settings())
 
     def snapshot(self):
-        """Every file of the configuration folder, but the time of the last run in the install record."""
+        """Every file of the configuration folder and of the home folder, but the time of the last run in the install record."""
         found = {}
-        for folder, _dirs, files in os.walk(self.cfg):
-            for name in files:
-                path = os.path.join(folder, name)
-                with open(path, 'rb') as f:
-                    data = f.read()
-                rel = os.path.relpath(path, self.cfg).replace(os.sep, '/')
-                found[rel] = re.sub(br'"updated_at": "[^"]*"', b'', data) if rel == 'worklog/install.json' else data
+        for root in (self.cfg, self.home):
+            for folder, _dirs, files in os.walk(root):
+                for name in files:
+                    path = os.path.join(folder, name)
+                    with open(path, 'rb') as f:
+                        data = f.read()
+                    rel = os.path.relpath(path, self.tmp).replace(os.sep, '/')
+                    found[rel] = re.sub(br'"updated_at": "[^"]*"', b'', data) if rel.endswith('worklog/install.json') else data
         return found
 
     def backup(self, rel):
@@ -93,11 +121,14 @@ class FreshInstallTest(InstallCase):
     def test_paths_of_this_machine_are_filled_in(self):
         self.install()
         worklog = self.cfg.replace('\\', '/') + '/worklog'
+        experience = self.experience.replace('\\', '/')
         skill = self.read('skills/worklog-review/SKILL.md')
         rule = self.read('CLAUDE.md')
         self.assertIn(worklog + '/worklog_stats.py', skill)
         self.assertIn(self.manifest()['python'], skill)
-        self.assertIn('read `%s/WORKERS.md`' % worklog, rule)
+        self.assertIn('the experience file: `%s`' % experience, skill)
+        self.assertIn('read `%s`' % experience, rule)
+        self.assertEqual(self.manifest()['experience'], experience)
         for rel in list(installer.FILES) + ['CLAUDE.md']:
             self.assertNotIn('{{', self.read(rel), rel)
 
@@ -116,12 +147,41 @@ class FreshInstallTest(InstallCase):
         self.assertEqual([g.get('matcher') for g in settings['hooks']['PostToolUse']], ['Agent|SendMessage', 'Edit|Write|NotebookEdit'])
         self.assertEqual(settings['env'], {'CLAUDE_CODE_SUBAGENT_MODEL': 'sonnet', 'CLAUDE_CODE_SUBAGENT_EFFORT': 'medium'})
 
-    def test_settings_let_the_master_read_the_experience_file_and_nothing_else(self):
+    def test_experience_file_is_outside_the_configuration_folder(self):
         self.install()
-        rule = installer.read_rule(self.file('worklog/WORKERS.md'))
-        self.assertEqual(self.settings()['permissions'], {'allow': [rule]})
-        self.assertTrue(rule.startswith('Read(') and rule.endswith('/worklog/WORKERS.md)'))
-        self.assertEqual(self.manifest()['permission'], rule)
+        self.assertTrue(os.path.isfile(self.experience))
+        self.assertFalse(os.path.exists(os.path.join(self.cfg, 'worklog', 'WORKERS.md')))
+        self.assertNotIn('.claude', self.experience.split(os.sep))
+
+    def test_settings_let_sessions_read_and_change_the_experience_file_and_nothing_else(self):
+        self.install()
+        self.assertEqual(self.rules('Read', 'Edit'), ['Read(~/.claude-handout/my config/WORKERS.md)', 'Edit(~/.claude-handout/my config/WORKERS.md)'])
+        self.assertEqual(self.settings()['permissions'], {'allow': self.rules('Read', 'Edit')})
+        self.assertEqual(self.manifest()['permissions'], self.rules('Read', 'Edit'))
+
+    def test_no_edit_permission(self):
+        out = self.install('--no-edit-permission')
+        self.assertIn('Claude Code will ask each time', out)
+        self.assertEqual(self.settings()['permissions'], {'allow': self.rules('Read')})
+        self.install()
+        self.assertEqual(self.settings()['permissions'], {'allow': self.rules('Read', 'Edit')})
+        self.install('--no-edit-permission')
+        self.assertEqual(self.settings()['permissions'], {'allow': self.rules('Read')})
+
+    def test_experience_dir_is_remembered(self):
+        other = self.path('team notes')
+        self.install('--experience-dir', other)
+        self.assertTrue(os.path.isfile(os.path.join(other, 'WORKERS.md')))
+        self.assertFalse(os.path.exists(self.experience))
+        before = self.snapshot()
+        self.assertEqual(re.findall(r'^  [+~!-] .*$', self.install(), re.M), [])
+        self.assertEqual(self.snapshot(), before)
+        self.assertIn('team notes/WORKERS.md', self.read('CLAUDE.md'))
+
+    def test_experience_dir_under_dot_claude_is_refused(self):
+        out = self.install('--experience-dir', os.path.join(self.home, '.claude', 'notes'), expect=1)
+        self.assertIn('under a folder named .claude', out)
+        self.assertFalse(os.path.exists(self.cfg))
 
     def test_install_record(self):
         self.install()
@@ -165,7 +225,7 @@ class ExistingConfigTest(InstallCase):
         self.install()
         settings = self.settings()
         self.assertEqual(settings['model'], 'opus')
-        self.assertEqual(settings['permissions'], {'allow': ['Bash(git status)', installer.read_rule(self.file('worklog/WORKERS.md'))]})
+        self.assertEqual(settings['permissions'], {'allow': ['Bash(git status)'] + self.rules('Read', 'Edit')})
         self.assertEqual(settings['env'], {'FOO': '1', 'CLAUDE_CODE_SUBAGENT_MODEL': 'sonnet', 'CLAUDE_CODE_SUBAGENT_EFFORT': 'medium'})
         self.assertEqual(settings['hooks']['Notification'], SETTINGS_BEFORE['hooks']['Notification'])
         self.assertEqual(settings['hooks']['PostToolUse'][0], SETTINGS_BEFORE['hooks']['PostToolUse'][0])
@@ -299,8 +359,8 @@ class YourChangesTest(InstallCase):
     def test_uninstall_of_a_fresh_install_leaves_only_the_experience(self):
         self.install()
         self.uninstall()
-        left = sorted(rel for rel in self.snapshot() if not rel.startswith('worklog/backups/'))
-        self.assertEqual(left, ['settings.json', 'worklog/WORKERS.md'])
+        left = sorted(rel for rel in self.snapshot() if '/worklog/backups/' not in rel)
+        self.assertEqual(left, ['home/.claude-handout/my config/WORKERS.md', 'my config/settings.json'])
         self.assertEqual(self.settings(), {})
 
     def test_uninstall_where_nothing_is_installed(self):
@@ -369,21 +429,38 @@ class StatusTest(InstallCase):
         self.assertEqual(rows['settings.json, hooks of the log'], '6 of 6 events')
         self.assertNotIn('NOT FOUND', out)
         self.assertIn('2 hand-outs in 1 files', rows['log'])
-        self.assertEqual(rows['WORKERS.md'], 'Last review: none yet.')
+        self.assertEqual(rows['WORKERS.md'], self.experience.replace('\\', '/'))
+        self.assertEqual(rows['its last line'], 'Last review: none yet.')
+        self.assertEqual(rows['settings.json, read of WORKERS.md'], 'allowed')
+        self.assertEqual(rows['settings.json, edit of WORKERS.md'], 'allowed')
 
 
-class ReadRuleTest(unittest.TestCase):
+class PathRuleTest(unittest.TestCase):
     def test_file_under_the_home_folder(self):
-        path = os.path.join(os.path.expanduser('~'), '.claude', 'worklog', 'WORKERS.md')
-        self.assertEqual(installer.read_rule(path), 'Read(~/.claude/worklog/WORKERS.md)')
+        path = os.path.join(os.path.expanduser('~'), '.claude-handout', 'default', 'WORKERS.md')
+        self.assertEqual(installer.path_rule('Read', path), 'Read(~/.claude-handout/default/WORKERS.md)')
+        self.assertEqual(installer.path_rule('Edit', path), 'Edit(~/.claude-handout/default/WORKERS.md)')
 
     @unittest.skipUnless(os.name == 'nt', 'drive letters')
     def test_file_elsewhere_on_windows(self):
-        self.assertEqual(installer.read_rule('C:\\Windows\\cfg\\worklog\\WORKERS.md'), 'Read(//c/Windows/cfg/worklog/WORKERS.md)')
+        self.assertEqual(installer.path_rule('Edit', 'C:\\Windows\\notes\\WORKERS.md'), 'Edit(//c/Windows/notes/WORKERS.md)')
 
     @unittest.skipUnless(os.name == 'posix', 'no drive letters')
     def test_file_elsewhere_on_posix(self):
-        self.assertEqual(installer.read_rule('/opt/cfg/worklog/WORKERS.md'), 'Read(//opt/cfg/worklog/WORKERS.md)')
+        self.assertEqual(installer.path_rule('Edit', '/opt/notes/WORKERS.md'), 'Edit(//opt/notes/WORKERS.md)')
+
+
+class ExperienceFolderTest(unittest.TestCase):
+    def name(self, config_dir):
+        return os.path.basename(os.path.dirname(installer.default_experience(config_dir)))
+
+    def test_one_folder_per_configuration_folder(self):
+        home = os.path.expanduser('~')
+        self.assertEqual(self.name(os.path.join(home, '.claude')), 'default')
+        self.assertEqual(self.name(os.path.join(home, 'profiles', 'personal')), 'personal')
+        self.assertEqual(self.name(os.path.join(home, 'profiles', 'team') + os.sep), 'team')
+        self.assertEqual(installer.default_experience(os.path.join(home, '.claude')),
+                         os.path.join(home, '.claude-handout', 'default', 'WORKERS.md'))
 
 
 class KitTest(unittest.TestCase):

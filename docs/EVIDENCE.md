@@ -73,4 +73,4 @@ USD per million tokens: Fable 5.2 $8 in, $0.20 cached read, $40 out; Opus 5.6 $4
 On 28.12.2026 the packaged kit was run in real headless sessions (see the README). Two things came out that the reports had not met:
 
 - In those sessions Claude Code 2.1.358 started `step` and `worker` in the background by itself, without being asked to, and ran `Explore` in the foreground. The log now joins the start and the report of a background worker.
-- Claude Code asks before a session reads a file outside the project, and before a session changes a file under `.claude`. In a headless run both are refused. The installer therefore adds a read permission for WORKERS.md; changes of that file still need your word.
+- Claude Code asks before a session reads a file outside the project, and before a session changes a file under `.claude`. In a headless run both are refused, and for a file under `.claude` an explicit permission to edit did not help. The installer therefore keeps WORKERS.md in a folder outside `.claude` and adds two permissions for that one file, to read it and to change it. With them a headless session read the file and changed it.

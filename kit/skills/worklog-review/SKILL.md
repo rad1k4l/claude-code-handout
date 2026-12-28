@@ -12,9 +12,9 @@ description: >-
 
 Goal: WORKERS.md says only what the log supports. Facts first, edits second.
 
-Everything is in one folder, `{{WORKLOG_DIR}}`:
+Where things are:
 
-- the experience file: `{{WORKLOG_DIR}}/WORKERS.md`
+- the experience file: `{{WORKERS_MD}}`
 - the log: `{{WORKLOG_DIR}}/log/*.jsonl`
 - the summary script: `{{WORKLOG_DIR}}/worklog_stats.py`, run it with this Python: `{{PYTHON}}`
 

@@ -7,8 +7,9 @@
     python install.py --uninstall     take the kit out; the log and WORKERS.md stay
 
 It works on one Claude Code configuration folder: --config-dir, or the variable CLAUDE_CONFIG_DIR, or ~/.claude.
-A file you changed after the install is never overwritten: the new default is put into worklog/defaults/ instead
-(--force overwrites, after a backup). Needs Python 3.8 or later and nothing else.
+One file goes elsewhere: the experience file WORKERS.md, to ~/.claude-handout/<name>/, because Claude Code does not
+let a session change files under .claude. A file you changed after the install is never overwritten: the new default
+is put into worklog/defaults/ instead (--force overwrites, after a backup). Needs Python 3.8 or later and nothing else.
 """
 import argparse
 import hashlib
@@ -26,7 +27,11 @@ KIT_VERSION = '1.0.0'
 REPO = os.path.dirname(os.path.abspath(__file__))
 KIT = os.path.join(REPO, 'kit')
 
-# Paths are the same inside kit/ and inside the configuration folder.
+# Paths are the same inside kit/ and inside the configuration folder, with one exception: the experience file.
+# Claude Code does not let a session change files under .claude, and this file is meant to be changed by the
+# master and by the review, so it lives in a folder of its own outside the configuration folder.
+EXPERIENCE = 'worklog/WORKERS.md'
+EXPERIENCE_HOME = '.claude-handout'             # in the home folder; one folder inside it per configuration folder
 FILES = (
     'agents/Explore.md',
     'agents/step.md',
@@ -36,9 +41,9 @@ FILES = (
     'worklog/worklog_hook.py',
     'worklog/worklog_stats.py',
     'worklog/config.json',
-    'worklog/WORKERS.md',
+    EXPERIENCE,
 )
-KEPT_ON_UNINSTALL = ('worklog/WORKERS.md',)     # the experience belongs to the user
+KEPT_ON_UNINSTALL = (EXPERIENCE,)               # the experience belongs to the user
 RULE = 'rule.md'                                # goes into CLAUDE.md, between the two marks below
 MANIFEST = 'worklog/install.json'
 DEFAULTS = 'worklog/defaults'
@@ -132,8 +137,8 @@ class Backups(object):
         self.folder = os.path.join(config_dir, BACKUPS, time.strftime('%Y%m%d-%H%M%S'))
         self.used = False
 
-    def save(self, rel):
-        source = os.path.join(self.config_dir, rel)
+    def save(self, rel, source=None):
+        source = source or os.path.join(self.config_dir, rel)
         if os.path.isfile(source):
             target = os.path.join(self.folder, rel)
             os.makedirs(os.path.dirname(target), exist_ok=True)
@@ -143,9 +148,31 @@ class Backups(object):
 
 # ---------------------------------------------------------------------------------------------- the kit
 
-def context(config_dir, python):
-    worklog = posix(os.path.join(config_dir, 'worklog'))
-    return {'WORKLOG_DIR': worklog, 'WORKERS_MD': worklog + '/WORKERS.md', 'PYTHON': posix(python)}
+def default_experience(config_dir):
+    """~/.claude-handout/<name>/WORKERS.md, where <name> tells the configuration folders of one machine apart."""
+    name = os.path.basename(os.path.normpath(config_dir)).lstrip('.')
+    if name in ('', 'claude'):
+        name = 'default'
+    return os.path.join(os.path.expanduser('~'), EXPERIENCE_HOME, name, 'WORKERS.md')
+
+
+def experience_path(config_dir, manifest, asked=None):
+    """The experience file: the folder named on the command line, else where an earlier install put it, else the default."""
+    if asked:
+        return os.path.join(os.path.abspath(os.path.expanduser(asked)), 'WORKERS.md')
+    return manifest.get('experience') or default_experience(config_dir)
+
+
+def target(config_dir, rel, experience):
+    return experience if rel == EXPERIENCE else os.path.join(config_dir, rel)
+
+
+def shown(rel, experience):
+    return posix(experience) if rel == EXPERIENCE else rel
+
+
+def context(config_dir, python, experience):
+    return {'WORKLOG_DIR': posix(os.path.join(config_dir, 'worklog')), 'WORKERS_MD': posix(experience), 'PYTHON': posix(python)}
 
 
 def kit_text(rel, ctx):
@@ -212,18 +239,18 @@ def dump_settings(settings):
     return json.dumps(settings, indent=2, ensure_ascii=False) + '\n'
 
 
-def read_rule(path):
-    """A permission rule that lets a session read one file outside the project without asking.
+def path_rule(tool, path):
+    """A permission rule that lets a session use one tool on one file outside the project without asking.
     `~/...` when the file is under the home folder, else an absolute path: `//` and the path in POSIX form
-    (Claude Code turns C:\\Users into /c/Users before it matches)."""
+    (Claude Code turns C:\\Users into /c/Users before it matches). An Edit rule also covers the Write tool."""
     full = os.path.abspath(path)
     home = os.path.abspath(os.path.expanduser('~'))
     if os.path.normcase(full).startswith(os.path.normcase(home) + os.sep):
-        return 'Read(~/%s)' % posix(full[len(home) + 1:])
+        return '%s(~/%s)' % (tool, posix(full[len(home) + 1:]))
     drive, rest = os.path.splitdrive(full)
     if drive:
-        return 'Read(//%s%s)' % (drive[0].lower(), posix(rest))
-    return 'Read(/%s)' % posix(full)
+        return '%s(//%s%s)' % (tool, drive[0].lower(), posix(rest))
+    return '%s(/%s)' % (tool, posix(full))
 
 
 def shell_command(parts):
@@ -296,20 +323,21 @@ def add_our_hooks(settings, python, script, form):
 
 # ---------------------------------------------------------------------------------------------- install
 
-def plan_files(config_dir, ctx, manifest, force, backups):
+def plan_files(config_dir, ctx, manifest, force, backups, experience):
     steps = []
     installed = dict(manifest.get('files') or {})
     for rel in FILES:
         new = kit_text(rel, ctx)
-        target = os.path.join(config_dir, rel)
+        path = target(config_dir, rel, experience)
+        name = shown(rel, experience)
         default_copy = os.path.join(config_dir, DEFAULTS, rel)
-        current = read_or_none(target)
+        current = read_or_none(path)
         was = installed.get(rel)
 
-        def write(rel=rel, target=target, new=new, default_copy=default_copy, save=False):
+        def write(rel=rel, path=path, new=new, default_copy=default_copy, save=False):
             if save:
-                backups.save(rel)
-            write_file(target, new)
+                backups.save(rel, path)
+            write_file(path, new)
             remove_file(default_copy)
 
         def keep(new=new, default_copy=default_copy):
@@ -317,23 +345,23 @@ def plan_files(config_dir, ctx, manifest, force, backups):
 
         if current is None:
             if was and not force:
-                steps.append(Step('!', rel, 'you removed it; not restored (--force restores it)'))
+                steps.append(Step('!', name, 'you removed it; not restored (--force restores it)'))
             else:
                 installed[rel] = sha(new)
-                steps.append(Step('+', rel, '', write))
+                steps.append(Step('+', name, '', write))
         elif sha(current) == sha(new):
             installed[rel] = sha(new)
-            steps.append(Step('=', rel, '', lambda default_copy=default_copy: remove_file(default_copy)))
+            steps.append(Step('=', name, '', lambda default_copy=default_copy: remove_file(default_copy)))
         elif was and sha(current) == was:
             installed[rel] = sha(new)
-            steps.append(Step('~', rel, 'newer default', write))
+            steps.append(Step('~', name, 'newer default', write))
         elif force:
             installed[rel] = sha(new)
-            steps.append(Step('~', rel, 'overwritten; your version goes to %s/' % BACKUPS, lambda write=write: write(save=True)))
+            steps.append(Step('~', name, 'overwritten; your version goes to %s/' % BACKUPS, lambda write=write: write(save=True)))
         elif was:
-            steps.append(Step('!', rel, 'changed by you, kept; the new default is in %s/%s' % (DEFAULTS, rel), keep))
+            steps.append(Step('!', name, 'changed by you, kept; the new default is in %s/%s' % (DEFAULTS, rel), keep))
         else:
-            steps.append(Step('!', rel, 'was there before and is not from this kit, kept; the kit version is in %s/%s' % (DEFAULTS, rel), keep))
+            steps.append(Step('!', name, 'was there before and is not from this kit, kept; the kit version is in %s/%s' % (DEFAULTS, rel), keep))
     return steps, installed
 
 
@@ -369,7 +397,7 @@ def plan_rule(config_dir, ctx, manifest, force, backups):
                 lambda: write_file(default_copy, rule + '\n')), was
 
 
-def plan_settings(config_dir, python, form, manifest, no_env, backups):
+def plan_settings(config_dir, python, form, manifest, no_env, backups, experience, edit_permission):
     settings, bom, newline, existed = load_settings(config_dir)
     before = json.loads(json.dumps(settings))
     steps = []
@@ -395,24 +423,33 @@ def plan_settings(config_dir, python, form, manifest, no_env, backups):
             else:
                 env_added.pop(key, None)
                 steps.append(Step('!', 'settings.json', 'env %s is already %s, kept (the scheme was measured with %s)' % (key, current, value)))
-    # The master reads WORKERS.md before the first hand-out of a session. The file is outside the project, so
-    # without this rule Claude Code would ask every time, and refuse where nobody can answer.
-    rule = read_rule(os.path.join(config_dir, 'worklog', 'WORKERS.md'))
+    # The master reads WORKERS.md before the first hand-out of a session, and the master and the review change it.
+    # The file is outside the project, so without these rules Claude Code would ask every time, and refuse where
+    # nobody can answer. Each rule names this one file and nothing else.
+    wanted = [path_rule('Read', experience)]
+    if edit_permission:
+        wanted.append(path_rule('Edit', experience))
     allow = (settings.get('permissions') or {}).get('allow') or []
-    old_rule = manifest.get('permission')
-    if old_rule and old_rule != rule and old_rule in allow:
-        allow.remove(old_rule)
-    if rule in allow:
-        steps.append(Step('=', 'settings.json', 'permission %s' % rule))
-    else:
-        settings.setdefault('permissions', {}).setdefault('allow', []).append(rule)
-        steps.append(Step('+', 'settings.json', 'permission %s (read only, this one file)' % rule))
+    for old_rule in manifest.get('permissions') or []:
+        if old_rule not in wanted and old_rule in allow:
+            allow.remove(old_rule)
+            steps.append(Step('-', 'settings.json', 'permission %s' % old_rule))
+    for rule in wanted:
+        if rule in allow:
+            steps.append(Step('=', 'settings.json', 'permission %s' % rule))
+        else:
+            allow = settings.setdefault('permissions', {}).setdefault('allow', [])
+            allow.append(rule)
+            what = 'change without asking' if rule.startswith('Edit') else 'read without asking'
+            steps.append(Step('+', 'settings.json', 'permission %s (%s, this one file)' % (rule, what)))
+    if not edit_permission:
+        steps.append(Step('!', 'settings.json', 'no permission to change WORKERS.md (--no-edit-permission): Claude Code will ask each time'))
     if settings != before or not existed:
         def write():
             backups.save('settings.json')
             write_file(os.path.join(config_dir, 'settings.json'), dump_settings(settings), bom, newline)
         steps[0].run = write
-    return steps, env_added, rule
+    return steps, env_added, wanted
 
 
 def print_plan(title, steps):
@@ -439,11 +476,16 @@ def install(config_dir, args):
     python, warning = pick_python(args.python)
     form = args.hook_form if args.hook_form != 'auto' else ('exec' if os.name == 'nt' else 'shell')
     manifest = load_manifest(config_dir)
-    ctx = context(config_dir, python)
+    experience = experience_path(config_dir, manifest, args.experience_dir)
+    if '.claude' in os.path.normpath(experience).split(os.sep)[:-1]:
+        raise Abort('%s is under a folder named .claude: Claude Code does not let a session change files there, so the '
+                    'experience could never be updated. Name another folder with --experience-dir' % posix(experience))
+    ctx = context(config_dir, python, experience)
     backups = Backups(config_dir)
-    file_steps, files = plan_files(config_dir, ctx, manifest, args.force, backups)
+    file_steps, files = plan_files(config_dir, ctx, manifest, args.force, backups, experience)
     rule_step, rule_hash = plan_rule(config_dir, ctx, manifest, args.force, backups)
-    settings_steps, env_added, permission = plan_settings(config_dir, python, form, manifest, args.no_env, backups)
+    settings_steps, env_added, permissions = plan_settings(config_dir, python, form, manifest, args.no_env, backups, experience,
+                                                           not args.no_edit_permission)
     steps = file_steps + [rule_step] + settings_steps
 
     print_plan('%s %s -> %s' % (KIT_NAME, KIT_VERSION, posix(config_dir)), steps)
@@ -462,7 +504,7 @@ def install(config_dir, args):
             s.run()
     new_manifest = {'kit': KIT_NAME, 'version': KIT_VERSION, 'installed_at': manifest.get('installed_at') or time.strftime('%Y-%m-%dT%H:%M:%S'),
                     'updated_at': time.strftime('%Y-%m-%dT%H:%M:%S'), 'python': posix(python), 'hook_form': form,
-                    'files': files, 'rule': rule_hash, 'env': env_added, 'permission': permission}
+                    'files': files, 'rule': rule_hash, 'env': env_added, 'permissions': permissions, 'experience': posix(experience)}
     write_file(os.path.join(config_dir, MANIFEST), json.dumps(new_manifest, indent=2) + '\n')
     remove_dir_tree_if_empty(os.path.join(config_dir, DEFAULTS))
     if backups.used:
@@ -487,22 +529,25 @@ def remove_dir_tree_if_empty(path):
 def uninstall(config_dir, args):
     manifest = load_manifest(config_dir)
     installed = manifest.get('files') or {}
+    experience = experience_path(config_dir, manifest, args.experience_dir)
     backups = Backups(config_dir)
     steps = []
     for rel in FILES:
-        target = os.path.join(config_dir, rel)
-        current = read_or_none(target)
+        path = target(config_dir, rel, experience)
+        name = shown(rel, experience)
+        current = read_or_none(path)
         was = installed.get(rel)
         if current is None:
             continue
         if rel in KEPT_ON_UNINSTALL:
-            steps.append(Step('!', rel, 'your experience, kept'))
+            if was:
+                steps.append(Step('!', name, 'your experience, kept'))
         elif was and (sha(current) == was or args.force):
-            steps.append(Step('-', rel, '', lambda target=target: remove_file(target)))
+            steps.append(Step('-', name, '', lambda path=path: remove_file(path)))
         elif was:
-            steps.append(Step('!', rel, 'changed by you, kept (--force removes it)'))
+            steps.append(Step('!', name, 'changed by you, kept (--force removes it)'))
         else:
-            steps.append(Step('!', rel, 'not from this kit, kept'))
+            steps.append(Step('!', name, 'not from this kit, kept'))
 
     claude_md = os.path.join(config_dir, 'CLAUDE.md')
     if os.path.isfile(claude_md):
@@ -534,13 +579,13 @@ def uninstall(config_dir, args):
                 steps.append(Step('!', 'settings.json', 'env %s is now %s, kept' % (key, env[key])))
         if 'env' in settings and not settings['env'] and before.get('env'):
             del settings['env']
-        rule = manifest.get('permission')
         allow = (settings.get('permissions') or {}).get('allow')
-        if rule and isinstance(allow, list) and rule in allow:
-            allow.remove(rule)
-            steps.append(Step('-', 'settings.json', 'permission %s' % rule))
-            if not allow:
-                del settings['permissions']['allow']
+        for rule in manifest.get('permissions') or []:
+            if isinstance(allow, list) and rule in allow:
+                allow.remove(rule)
+                steps.append(Step('-', 'settings.json', 'permission %s' % rule))
+        if isinstance(allow, list) and not allow and (before.get('permissions') or {}).get('allow'):
+            del settings['permissions']['allow']
             if not settings['permissions']:
                 del settings['permissions']
         if settings != before:
@@ -560,7 +605,8 @@ def uninstall(config_dir, args):
         print('%s is not installed in %s' % (KIT_NAME, posix(config_dir)))
         return 0
     print_plan('Removing %s from %s' % (KIT_NAME, posix(config_dir)), steps)
-    print('  The log (worklog/log), the backups and WORKERS.md stay: delete the folder worklog yourself if you do not need them.')
+    print('  The log (worklog/log), the backups and WORKERS.md stay: delete the folder worklog and %s yourself if you do not need them.'
+          % posix(os.path.dirname(experience)))
     if args.dry_run:
         print('Dry run: nothing was changed.')
         return 0
@@ -591,13 +637,14 @@ def claude_version():
 def status(config_dir):
     manifest = load_manifest(config_dir)
     installed = manifest.get('files') or {}
+    experience = experience_path(config_dir, manifest)
     print('%s in %s' % (KIT_NAME, posix(config_dir)))
     if manifest:
         print('  version %s, installed %s, updated %s' % (manifest.get('version'), manifest.get('installed_at'), manifest.get('updated_at')))
     else:
         print('  no install record (%s): the kit is not installed here' % MANIFEST)
     for rel in FILES:
-        current = read_or_none(os.path.join(config_dir, rel))
+        current = read_or_none(target(config_dir, rel, experience))
         was = installed.get(rel)
         if current is None:
             state = 'missing' if was else 'not installed'
@@ -629,6 +676,9 @@ def status(config_dir):
     env = settings.get('env') or {}
     for key, value in ENV:
         print('  %-34s %s' % ('settings.json, env ' + key, env.get(key, 'not set (the scheme uses %s)' % value)))
+    allow = (settings.get('permissions') or {}).get('allow') or []
+    for tool, without in (('Read', 'Claude Code asks before the master reads it'), ('Edit', 'Claude Code asks before each change')):
+        print('  %-34s %s' % ('settings.json, %s of WORKERS.md' % tool.lower(), 'allowed' if path_rule(tool, experience) in allow else 'not allowed: ' + without))
 
     log_dir = os.path.join(config_dir, 'worklog', 'log')
     files = sorted(f for f in os.listdir(log_dir) if f.endswith('.jsonl')) if os.path.isdir(log_dir) else []
@@ -640,10 +690,11 @@ def status(config_dir):
         with open(path, encoding='utf-8', errors='replace') as f:
             handouts += sum(1 for line in f if '"type": "handout"' in line)
     print('  %-34s %s' % ('log', '%d hand-outs in %d files, %.1f MB' % (handouts, len(files), size / 1e6) if files else 'empty'))
-    workers = read_or_none(os.path.join(config_dir, 'worklog', 'WORKERS.md'))
-    if workers:
+    workers = read_or_none(experience)
+    print('  %-34s %s' % ('WORKERS.md', posix(experience)))
+    if workers and workers.strip():
         last = [line for line in workers.splitlines() if line.strip()][-1]
-        print('  %-34s %s' % ('WORKERS.md', last[:90]))
+        print('  %-34s %s' % ('  its last line', last[:90]))
     print('  %-34s %s' % ('Claude Code', claude_version() or 'not on PATH'))
 
     high = sorted('%s=%s' % (model, s.get('effortLevel')) for model, s in (settings.get('modelSettings') or {}).items()
@@ -668,6 +719,10 @@ def parse_args(argv):
     p.add_argument('-y', '--yes', action='store_true', help='do not ask before changing')
     p.add_argument('--force', action='store_true', help='overwrite (or with --uninstall remove) files you changed, after a backup')
     p.add_argument('--no-env', action='store_true', help='do not set the default model and effort of subagents in settings.json')
+    p.add_argument('--experience-dir', help='the folder for WORKERS.md; by default ~/%s/<name of the configuration folder>. '
+                                            'It must not be under a folder named .claude' % EXPERIENCE_HOME)
+    p.add_argument('--no-edit-permission', action='store_true',
+                   help='do not let sessions change WORKERS.md without asking: Claude Code will then ask you before each change')
     p.add_argument('--python', help='the Python that will run the log hook; by default the one running this installer')
     p.add_argument('--hook-form', choices=('auto', 'exec', 'shell'), default='auto',
                    help='how the hook is started: exec (no shell; default on Windows), shell (one command line; default elsewhere)')
