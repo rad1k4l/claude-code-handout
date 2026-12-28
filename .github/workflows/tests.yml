@@ -9,16 +9,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # the oldest Python that setup-python offers for each runner image, and the newest
         include:
-          - {os: ubuntu-latest, python: '3.9'}
+          - {os: ubuntu-latest, python: '3.10'}
           - {os: ubuntu-latest, python: '3.14'}
           - {os: windows-latest, python: '3.9'}
           - {os: windows-latest, python: '3.14'}
+          - {os: macos-latest, python: '3.9'}
           - {os: macos-latest, python: '3.14'}
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
       - run: python -B -m unittest discover -s tests -v
